@@ -1,5 +1,6 @@
 /* =====================================================================
  * 護理標準查詢助理  示範版  Gemini 伺服器函式（Vercel Serverless Function）
+ *   位置：demo/api/ask.js（Vercel Root Directory = demo，函式必須在 demo/api/ 才會被部署）
  *
  *   POST /api/ask
  *     問答：{ mode:'ask',   q:'問題（≤200字）', passages:[{n,code,page,text}]（2～3 段） }
@@ -29,7 +30,7 @@ const IMG_MIME = ['image/jpeg', 'image/png', 'image/webp'];
 
 // 範例標準：用來核對前端送來的段落確實是範例原文（避免本函式被當成任意用途的 Gemini 代理），
 // 以及提供拍照辨識的候選標準清單。require JSON 會被 Vercel 一起打包。
-const DATA = require('../demo/sample_standards.json');
+const DATA = require('../sample_standards.json');   // demo/sample_standards.json
 const norm = (s) => String(s || '').replace(/\s+/g, '');
 const SECTION_KEYS = new Set();
 const STD_LIST = [];

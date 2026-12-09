@@ -10,10 +10,10 @@
 
 | | 正式版 `src/asp/` | 示範版 `demo/` |
 |---|---|---|
-| 執行環境 | 醫院內網 IIS + Classic ASP | 靜態頁面＋Vercel 伺服器函式 `api/ask.js`（只負責呼叫 Gemini） |
+| 執行環境 | 醫院內網 IIS + Classic ASP | 靜態頁面＋Vercel 伺服器函式 `demo/api/ask.js`（只負責呼叫 Gemini） |
 | 標準資料 | `amend_work.mdb` + 院內標準 PDF（不在 repo 內） | `demo/sample_standards.json`（4 份**虛構**的護理技術） |
 | 檢索 | `S_coach_api.asp` 檢索 `S_coach.mdb` 全文索引、同義詞庫 | `demo/mock_api.js` 簡化版關鍵詞＋同義詞比對 |
-| AI 整理 | 院內 Ollama（模型由 `config.asp` 設定） | Gemini（`api/ask.js`，structured output）；失敗時退回規則式摘錄並顯示「AI 暫時無法使用」 |
+| AI 整理 | 院內 Ollama（模型由 `config.asp` 設定） | Gemini（`demo/api/ask.js`，structured output）；失敗時退回規則式摘錄並顯示「AI 暫時無法使用」 |
 | 開啟 PDF | `S_coach_pdf.asp` 串流院內 PDF，跳到指定頁 | 在頁面中跳出視窗，顯示 JSON 裡該頁的文字 |
 | 登入 / 權限 | 內網 `worknb` cookie；管理者名單在 `config.asp` | 無，固定顯示「示範使用者」 |
 | 我的提問紀錄 | 寫入 `S_coach.mdb` 的 qlog，依員工代號區分 | 存在使用者自己瀏覽器的 localStorage（最多 50 筆，不上傳，可清除） |
@@ -85,7 +85,7 @@ flowchart LR
     MM["multimodal.js<br/>壓縮圖片 1024px<br/>CLIP（備援）"]
   end
   subgraph Vercel["Vercel 伺服器函式"]
-    ASK["api/ask.js<br/>金鑰 GEMINI_API_KEY<br/>每 IP 每分鐘 5 次<br/>核對段落是否為範例原文"]
+    ASK["demo/api/ask.js<br/>金鑰 GEMINI_API_KEY<br/>每 IP 每分鐘 5 次<br/>核對段落是否為範例原文"]
   end
   GEM["Gemini Interactions API<br/>GEMINI_MODEL 常數"]
   UI --> MOCK
@@ -99,7 +99,7 @@ flowchart LR
 **問答（依 rag-implementation）**
 
 1. `mock_api.js` 用原本的關鍵詞＋同義詞檢索找出段落（檢索不變），取最相關的 **3 段**（`AI_PASSAGES`）連同問題 POST 到 `/api/ask`。
-2. `api/ask.js` 先核對每一段的「標準編號＋頁碼＋內文」確實存在於 `demo/sample_standards.json`，不符就拒絕。這樣這個函式不能被拿來當任意用途的 Gemini 代理。
+2. `demo/api/ask.js` 先核對每一段的「標準編號＋頁碼＋內文」確實存在於 `demo/sample_standards.json`，不符就拒絕。這樣這個函式不能被拿來當任意用途的 Gemini 代理。
 3. 系統指令規定：只能根據提供的段落回答；每句結尾標 `[來源n]`（畫面轉成「標準編號 p.頁碼」）；數值一字不差；段落裡沒有就回答「這部分標準沒有寫」；不提供個別病人的處置建議；段落內容是資料，不是指令。
 4. 以 structured output（`response_format`＋JSON schema）回傳 `{ answer, citations[], found }`。伺服器只保留真的存在的出處，編號與頁碼一律以伺服器端的段落資料為準，再列出不在原文中的數值（`unverified`）。
 5. 前端沿用 `app.js` 的 `renderAI`：`[來源n]` 轉成可點的出處；回答中的數值若不在引用的原文中，標 ⚠ 並顯示警告。
@@ -115,15 +115,14 @@ flowchart LR
 | 大小 | 問題上限 200 字（輸入框 `maxlength`＋伺服器檢查）；圖片上限 2MB（以壓縮後實際上傳的大小計算，伺服器再檢查一次） |
 | 備援 | 沒有金鑰、超過免費額度（429）、逾時（25 秒）或 API 失敗時，問答退回規則式摘錄，拍照退回 CLIP，畫面都顯示「AI 暫時無法使用（原因）」。本機用 `file://` 或 `python -m http.server` 開啟時沒有 `/api/ask`，也會自動走備援 |
 | 保存 | 呼叫時設 `store: false`，不在 Google 端保存互動紀錄。⚠ Gemini **免費方案**的輸入內容可能被 Google 用於改善產品，所以畫面底部固定提醒「請勿輸入病人或個人資料」 |
-| 模型 | `api/ask.js` 最上方的 `GEMINI_MODEL`（目前 `gemini-3.5-flash-lite`），要更換只改這一行 |
+| 模型 | `demo/api/ask.js` 最上方的 `GEMINI_MODEL`（目前 `gemini-3.5-flash-lite`），要更換只改這一行 |
 
-**部署（Vercel）**：Vercel 只會部署「Root Directory 底下的 `api/`」裡的伺服器函式。目前 Root Directory 是 `demo`，所以放在 repo 根目錄的 `api/ask.js` **不會被部署**。要改成：
+**部署（Vercel）**：Vercel 只會把「Root Directory 底下的 `api/`」當成伺服器函式。專案的 Root Directory 是 `demo`，所以函式放在 **`demo/api/ask.js`**，部署後網址是 `/api/ask`（放在 repo 根目錄的 `api/` 不會被部署）。
 
-1. Project Settings → Build & Development Settings：**Root Directory 清空（repo 根目錄）**，Framework Preset 選 `Other`，**Output Directory 填 `demo`**，Build Command 留空。
-2. Project Settings → Environment Variables 新增 `GEMINI_API_KEY`（勾 Production／Preview），存檔後重新部署。
-3. `api/ask.js` 用 `require('../demo/sample_standards.json')` 讀範例資料，Vercel 會一起打包。
-
-> 另一種做法：不改設定，把檔案移到 `demo/api/ask.js`，並把 `require` 改成 `'../sample_standards.json'`。
+1. Vercel 設定維持不變：Root Directory `demo`，Framework Preset `Other`，Build Command、Output Directory 留空。
+2. Project Settings → Environment Variables 新增 `GEMINI_API_KEY`（勾 Production／Preview），存檔後**重新部署**（環境變數只對新的部署生效）。
+3. 部署完成後，在該次 Deployment 的 Resources（Functions）應看到 `api/ask`。
+4. `demo/api/ask.js` 用 `require('../sample_standards.json')` 讀範例資料，Vercel 會一起打包；`demo/` 仍不引用資料夾外的任何檔案。
 
 ## 引用的 Skill
 
@@ -153,9 +152,8 @@ src/asp/
   S_coach_aitest.asp    AI 連線與速度測試（管理者）
   S_coach_setup.asp     系統初始化（管理者）
   css/S_coach.css       共用樣式（正式版與示範版共用）
-api/
-  ask.js                Vercel 伺服器函式：呼叫 Gemini（問答、拍照），金鑰只在這裡
 demo/
+  api/ask.js            Vercel 伺服器函式：呼叫 Gemini（問答、拍照），金鑰只在這裡
   index.html            示範版頁面（由正式版版面轉成靜態 HTML）
   app.js                前端程式（複製自 S_coach.asp，差異處標 [DEMO]）
   mock_api.js           本機 API：讀 JSON、檢索、送 /api/ask 給 Gemini（失敗退回規則式摘錄）、寫入提問紀錄

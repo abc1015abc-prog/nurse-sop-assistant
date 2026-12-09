@@ -197,7 +197,7 @@
   function srcRow(ch, n) { return extend(stdInfo(STDS[ch.code]), { n: n, id: ch.id, page: ch.page, text: ch.text }); }
   function extend(o, p) { for (var k in p) o[k] = p[k]; return o; }
 
-  // ---------- Gemini（/api/ask，見 api/ask.js）----------
+  // ---------- Gemini（/api/ask，見 demo/api/ask.js）----------
   //   金鑰只在伺服器端；前端只送問題與範例原文段落，收到的 answer 帶 [來源n]，
   //   畫面沿用 app.js 的 renderAI（出處轉「標準編號 p.頁碼」、檢查數值是否出現在原文）
   var AI_API = '/api/ask', AI_PASSAGES = 3, MAX_Q = 200;
