@@ -149,7 +149,7 @@ function ask(){
 function runAI(d,id,q,qs,bdg){
   setStep(2,{busy:true});
   var slot=document.getElementById(id+'-ai');
-  slot.innerHTML='<div class="ai-wait"><span class="dots"><i></i><i></i><i></i></span><span>院內 AI 正在依下方標準整理重點，約需 1 分鐘，可以先點「查看原文」或「開啟 PDF」。離開本頁也沒關係，整理好會自動存到「我的提問紀錄」</span><span class="shim"></span></div>';
+  slot.innerHTML='<div class="ai-wait"><span class="dots"><i></i><i></i><i></i></span><span>AI 正在依下方標準整理重點，約需數秒，可以先點「查看原文」或「開啟 PDF」。離開本頁也沒關係，整理好會自動存到「我的提問紀錄」</span><span class="shim"></span></div>';
   bdg.innerHTML=statusBadges(d,true);
   post({act:'ask',q:qs,orig:q,ai:1,nolog:1,logid:d.logId||0,types:scopeStr()}).then(function(d2){
     var html=d2.ok?aiBlock(d2,id):'';
@@ -280,7 +280,10 @@ function aiBlock(d,id){
     else if(d.ai.content) aiText=d.ai.content.filter(function(c){return c.type==='text';}).map(function(c){return c.text;}).join('\n'); // Claude
     aiText=aiText.replace(/<think>[\s\S]*?<\/think>/g,'').replace(/^[\s\S]*?<\/think>/,'').trim();
   }
-  if(aiText) return '<div class="ai-box arrive"><div class="ai-title"><svg class="done-check" viewBox="0 0 20 20"><circle cx="10" cy="10" r="9"/><path d="m6 10.5 2.6 2.6L14 7.6"/></svg>AI 依下方標準原文整理的重點</div>'+
+  // [DEMO] Gemini 無法使用時改用規則式摘錄（mock_api.js 設 aiFallback），標示「AI 暫時無法使用」
+  if(aiText&&d.aiFallback) return '<div class="banner warn">'+icon('i-info')+'<div><b>AI 暫時無法使用</b>（'+esc(d.aiFallback)+'），以下改用規則式摘錄標準原文句子。</div></div>'+
+                    '<div class="ai-box arrive"><div class="ai-title">規則式摘錄（非 AI）</div><div class="answer">'+renderAI(aiText,d.sources,id)+'</div></div>';
+  if(aiText) return '<div class="ai-box arrive"><div class="ai-title"><svg class="done-check" viewBox="0 0 20 20"><circle cx="10" cy="10" r="9"/><path d="m6 10.5 2.6 2.6L14 7.6"/></svg>'+(d.aiBy==='gemini'?'Gemini 依下方標準原文整理的重點':'AI 依下方標準原文整理的重點')+'</div>'+   // [DEMO] 標示 Gemini
                     '<div class="answer">'+renderAI(aiText,d.sources,id)+'</div></div>';
   if(d.ai&&d.ai.message&&d.ai.message.thinking) return '<div class="banner info">'+icon('i-info')+'<div>AI 這次沒有產生答案，請直接參考下方原文。</div></div>';
   if(d.aiErr) return '<div class="banner info">'+icon('i-info')+'<div>AI 整理暫時無法使用（'+esc(d.aiErr)+'），請直接參考下方原文。</div></div>';
@@ -305,7 +308,7 @@ function renderAsk(d,id,pending,hist){
        '<div class="prim-r"><a class="lnk primary" target="_blank" href="'+pdfUrl(d.primary.code,pc.length?pc[0].page:0)+'">'+icon('i-file',14)+'開啟標準 PDF</a>'+
        (d.primary.video?'<a class="lnk" target="_blank" href="'+esc(d.primary.video)+'">'+icon('i-play',14)+'教學影片</a>':'')+'</div></div>';
   }
-  h+='<div id="'+id+'-ai">'+(pending?'<div class="ai-wait"><span class="dots"><i></i><i></i><i></i></span><span>院內 AI 正在依下方標準整理重點，約需 1 分鐘，可以先點「查看原文」或「開啟 PDF」。離開本頁也沒關係，整理好會自動存到「我的提問紀錄」</span><span class="shim"></span></div>':(!d.ai&&d.qa&&d.qa.status==='ok'&&AI_ON&&d.status==='ok'&&!hist?'<div class="ai-more"><button type="button" class="btn btn-secondary btn-sm" data-runai>'+icon('i-spark',16)+'也請 AI 依標準原文整理</button></div>':aiBlock(d,id)))+'</div>';
+  h+='<div id="'+id+'-ai">'+(pending?'<div class="ai-wait"><span class="dots"><i></i><i></i><i></i></span><span>AI 正在依下方標準整理重點，約需數秒，可以先點「查看原文」或「開啟 PDF」。離開本頁也沒關係，整理好會自動存到「我的提問紀錄」</span><span class="shim"></span></div>':(!d.ai&&d.qa&&d.qa.status==='ok'&&AI_ON&&d.status==='ok'&&!hist?'<div class="ai-more"><button type="button" class="btn btn-secondary btn-sm" data-runai>'+icon('i-spark',16)+'也請 AI 依標準原文整理</button></div>':aiBlock(d,id)))+'</div>';
   h+=d.stds&&d.stds.length?renderStds(d,id):renderSources(d,id);
   var inSrc={}; d.sources.forEach(function(x){inSrc[x.code]=1;}); (d.stds||[]).forEach(function(x){inSrc[x.code]=1;});
   var rel=(d.related||[]).filter(function(r){return !inSrc[r.code];});
@@ -455,7 +458,7 @@ function renderAI(t,sources,id){
   });
   if(inList) html+='</'+inList+'>';
   var warn='';
-  if(!anyCite && !/未提及/.test(t)) warn+='<div class="banner warn">'+icon('i-info')+'<div>此回答沒有附上出處，請以下方標準原文為準。</div></div>';
+  if(!anyCite && !/未提及|標準沒有寫/.test(t))   // [DEMO] Gemini 找不到時回答「這部分標準沒有寫」 warn+='<div class="banner warn">'+icon('i-info')+'<div>此回答沒有附上出處，請以下方標準原文為準。</div></div>';
   if(unverified) warn+='<div class="banner warn">'+icon('i-info')+'<div>有 '+unverified+' 個數值（標 ⚠）在引用的原文中找不到，請務必核對原文。</div></div>';
   return warn+html;
 }

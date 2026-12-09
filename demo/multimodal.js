@@ -2,8 +2,9 @@
  * 護理標準查詢助理  示範版  多模態功能（multimodal.js）
  *   1. 語音提問：Web Speech API SpeechRecognition（zh-TW），說完自動送出
  *   2. 朗讀回答：speechSynthesis（優先 zh-TW 語音，語速 0.95），可設定自動朗讀
- *   3. 拍照查標準：transformers.js + CLIP（Xenova/clip-vit-base-patch32）在瀏覽器內
- *      做 zero-shot 圖片分類 → 帶入問題，讓使用者確認後再送出
+ *   3. 拍照查標準：圖片壓縮到長邊 1024px → /api/ask 由 Gemini 辨識護理技術與醫材並對應到
+ *      範例標準；AI 無法使用時改用瀏覽器內 transformers.js + CLIP（Xenova/clip-vit-base-patch32）
+ *      zero-shot 分類 → 帶入問題，讓使用者確認後再送出
  *
  *   只操作 index.html 的「問助理」提問列（#q、#send、#thread），不修改 app.js。
  *   注意：Chrome / Edge 的語音辨識是把聲音送到 Google / Microsoft 的雲端辨識，
@@ -232,7 +233,58 @@
    *                    best:Object|null, other:number, unsure:boolean}>}
    *   top：信心最高的前 3 份標準；unsure：最高信心 < 25% 或「與護理無關」的機率更高
    */
+  /* ---------- 3a. Gemini 辨識（優先） ---------- */
+  var IMG_MAX_SIDE = 1024, IMG_MAX_BYTES = 2 * 1024 * 1024;
+
+  // 圖片 → 長邊 1024px 的 JPEG（白底，去掉透明與 EXIF）；超過 2MB 再降畫質
+  function compressImage(file) {
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(file), img = new Image();
+      img.onload = function () {
+        URL.revokeObjectURL(url);
+        var w = img.naturalWidth, h = img.naturalHeight, k = Math.min(1, IMG_MAX_SIDE / Math.max(w, h));
+        var c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
+        var g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+        var qs = [0.85, 0.7, 0.55, 0.4];
+        (function next(i) {
+          var b64 = c.toDataURL('image/jpeg', qs[i]).split(',')[1] || '';
+          var bytes = Math.floor(b64.length * 3 / 4);
+          if (bytes <= IMG_MAX_BYTES) return resolve({ data: b64, mime: 'image/jpeg', bytes: bytes, w: c.width, h: c.height });
+          if (i + 1 < qs.length) return next(i + 1);
+          var e = new Error('圖片壓縮後仍超過 2MB'); e.code = 'toolarge'; reject(e);
+        })(0);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('無法讀取這張圖片')); };
+      img.src = url;
+    });
+  }
+
+  function recognizeGemini(file) {
+    if (!window.DEMO || !DEMO.callAI) return Promise.reject(new Error('AI 服務未載入'));
+    return compressImage(file).then(function (img) {
+      return DEMO.callAI({ mode: 'image', image: img.data, mime: img.mime });
+    }).then(function (j) {
+      var top = (j.matches || []).map(function (m) { return { code: m.code, title: m.title, score: m.score, label: m.reason }; });
+      var best = top[0] || null;
+      return { by: 'gemini', items: j.items || [], top: top, best: best, other: j.nursing ? 0 : 1,
+        unsure: !j.nursing || !best || best.score < MIN_CONF };
+    });
+  }
+
+  /**
+   * 圖片 → 辨識結果：先送 Gemini（/api/ask），失敗時改用瀏覽器內 CLIP
+   * @returns 同 recognizeClip，另加 by:'gemini'|'clip'、items（Gemini 看到的技術／醫材）、
+   *          aiErr（Gemini 失敗原因，改用 CLIP 時才有）
+   */
   function recognizeImage(file) {
+    return recognizeGemini(file).catch(function (e) {
+      return recognizeClip(file).then(function (r) { r.by = 'clip'; r.aiErr = e && e.message || 'AI 服務沒有回應'; return r; });
+    });
+  }
+
+  /* ---------- 3b. 瀏覽器內 CLIP（備援） ---------- */
+  function recognizeClip(file) {
     return DEMO.ready.then(function (data) {
       var labels = [], owner = [];
       (data.standards || []).forEach(function (s) {
@@ -260,6 +312,7 @@
     });
   }
   window.recognizeImage = recognizeImage;   // 方便測試與日後替換
+  window.recognizeClip = recognizeClip;
 
   var camBtn = $('mmCam'), fileIn = $('mmFile'), panel = $('mmPanel'), thumb = $('mmThumb'), res = $('mmRes'), thumbUrl = null, camSeq = 0;
   camBtn.onclick = function () { fileIn.click(); };   // 手機會出現「拍照／相簿」選項，電腦則是選檔
@@ -278,12 +331,12 @@
     if (thumbUrl) URL.revokeObjectURL(thumbUrl);
     thumbUrl = URL.createObjectURL(f); thumb.src = thumbUrl;
     panel.hidden = false;
-    res.innerHTML = '<div class="mm-st" id="mmSt">辨識中…</div>';
+    res.innerHTML = '<div class="mm-st" id="mmSt">圖片壓縮後送 Gemini 辨識中…</div>';
     var shown = false;
     onProgress = function (L, T) {
       if (seq !== camSeq) return;
       var pct = Math.min(100, Math.round(L / T * 100));
-      if (!shown) { shown = true; res.innerHTML = '<div class="mm-st" id="mmSt"></div><div class="mm-prog"><i id="mmBar"></i></div><div class="note">第一次使用需下載辨識模型，之後會使用瀏覽器快取。</div>'; }
+      if (!shown) { shown = true; res.innerHTML = '<div class="banner warn"><div><b>AI 暫時無法使用</b>，改用瀏覽器內的圖片辨識。</div></div><div class="mm-st" id="mmSt"></div><div class="mm-prog"><i id="mmBar"></i></div><div class="note">第一次使用需下載辨識模型，之後會使用瀏覽器快取。</div>'; }
       $('mmSt').textContent = pct >= 100 ? '模型下載完成，辨識中…' : '下載圖片辨識模型 ' + pct + '%（' + (L / 1048576).toFixed(0) + ' / ' + (T / 1048576).toFixed(0) + ' MB）';
       $('mmBar').style.width = pct + '%';
     };
@@ -293,18 +346,21 @@
       showResult(r, Date.now() - t0);
     }).catch(function (e) {
       if (seq !== camSeq) return;
-      res.innerHTML = '<div class="banner err"><div>無法完成圖片辨識（' + esc(e && e.message || e) + '）。第一次使用需連網下載模型；也可以直接打字提問。</div></div>';
+      res.innerHTML = '<div class="banner err"><div>AI 暫時無法使用，瀏覽器內辨識也無法完成（' + esc(e && e.message || e) + '）。第一次使用需連網下載模型；也可以直接打字提問。</div></div>';
     });
   };
 
   function showResult(r, ms) {
-    var h = '<div class="mm-st">圖片辨識結果（前 3 名）</div><ul class="mm-top">';
+    var h = r.by === 'clip'
+      ? '<div class="banner warn"><div><b>AI 暫時無法使用</b>（' + esc(r.aiErr || '') + '），以下為瀏覽器內 CLIP 辨識結果。</div></div><div class="mm-st">圖片辨識結果（前 3 名）</div>'
+      : '<div class="mm-st">Gemini 辨識結果' + (r.items && r.items.length ? '：看到 ' + r.items.map(esc).join('、') : '') + '</div>';
+    h += r.top.length ? '<ul class="mm-top">' : '';
     r.top.forEach(function (x, i) {
       var pct = Math.round(x.score * 100);
       h += '<li class="' + (i === 0 && !r.unsure ? 'first' : '') + '" title="最接近的描述：' + esc(x.label) + '"><b>' + esc(x.title) + '<span class="note"> ' + esc(x.code) + '</span></b>' +
            '<span class="bar"><i style="width:' + pct + '%"></i></span><span class="pct">' + pct + '%</span></li>';
     });
-    h += '</ul>';
+    h += r.top.length ? '</ul>' : '';
     if (r.unsure) {
       h += '<div class="banner warn"><div>看不太出來，請換一張或直接打字提問。</div></div>';
     } else {
