@@ -66,7 +66,9 @@
     els.intro.hidden = which !== 'intro';
     els.call.hidden = which !== 'call';
     if (which !== 'err') els.err.hidden = true;
-    els.end.disabled = !(S && !S.ended);          // 通話中才能按「結束」
+    var on = !!(S && !S.ended);                   // 通話中才顯示「結束」與倒數
+    els.end.hidden = !on; els.end.disabled = !on;
+    els.timer.classList.toggle('off', !on);
   }
   function showError(msg) {
     els.err.hidden = false;
@@ -244,7 +246,8 @@
     if (c) {
       if (c.inputTranscription && c.inputTranscription.text) {
         if (s.lastRole !== 'user') { finishAI(s); s.user = bubble('user'); s.lastRole = 'user'; }
-        s.user.txt.textContent += c.inputTranscription.text;
+        s.user.raw += c.inputTranscription.text;
+        renderUser(s.user);
       }
       if (c.modelTurn && c.modelTurn.parts) c.modelTurn.parts.forEach(function (p) {
         if (p.inlineData && p.inlineData.data) playPcm(s, p.inlineData.data, p.inlineData.mimeType);
@@ -266,6 +269,21 @@
   }
 
   // search_standards：用現有檢索查 sample_standards.json
+  // 逐字稿出現韓文、日文假名等非中文字時，視為辨識不清：改顯示 AI 實際查詢的關鍵字
+  var FOREIGN = /[\u1100-\u11FF\u3130-\u318F\uAC00-\uD7AF\u3040-\u30FF\u31F0-\u31FF\u0E00-\u0E7F\u0400-\u04FF\u0600-\u06FF\u0900-\u097F]/;
+  function renderUser(u) {
+    if (!u) return;
+    var bad = FOREIGN.test(u.raw) || (!u.raw.trim() && u.queries.length > 0);
+    u.txt.textContent = !bad ? u.raw : u.queries.length ? '（語音）' + u.queries.join('、') : '（語音）';
+    if (bad && !u.flag) {
+      u.flag = document.createElement('span');
+      u.flag.className = 'live-unclear';
+      u.flag.textContent = '逐字稿辨識不清';
+      u.el.appendChild(u.flag);
+    }
+    if (bad) u.txt.title = '原始逐字稿：' + u.raw;
+  }
+
   function toolCall(s, calls) {
     setStatus('查詢護理標準中…', 'on');
     var responses = calls.map(function (fc) {
@@ -273,6 +291,11 @@
       if (fc.name !== 'search_standards') out = { error: 'unknown function' };
       else {
         var q = String(fc.args && fc.args.query || '').slice(0, 200), r = DEMO.retrieve(q, SEARCH_N);
+        if (q) {
+          // 這一輪沒有收到任何逐字稿時，也建立「你：（語音）關鍵字」，不要誤加到上一輪
+          if (s.lastRole !== 'user') { finishAI(s); s.user = bubble('user'); s.lastRole = 'user'; }
+          if (s.user.queries.indexOf(q) < 0) { s.user.queries.push(q); renderUser(s.user); }
+        }
         out = { found: r.found, passages: r.passages,
           note: !r.found ? '標準中找不到相關內容，請回答「這部分標準沒有寫，請詢問臨床教師」'
             : r.weak ? '這些段落只是可能相關，若沒有直接答案請回答「這部分標準沒有寫，請詢問臨床教師」' : '' };
@@ -295,7 +318,7 @@
     el.className = 'live-msg ' + role;
     el.innerHTML = '<span class="live-who">' + (role === 'user' ? '你' : '助理') + '</span><span class="live-txt"></span>';
     els.log.appendChild(el); scrollLog();
-    return { el: el, txt: el.querySelector('.live-txt') };
+    return { el: el, txt: el.querySelector('.live-txt'), raw: '', queries: [], flag: null };
   }
   function ensureAI(s) {
     if (!s.ai) { s.ai = bubble('ai'); s.lastRole = 'ai'; }
@@ -358,7 +381,8 @@
       els.start.textContent = '再撥一次';
       show('call'); els.intro.hidden = false;   // 保留逐字稿，並可再撥一次
     }
-    els.end.disabled = true;
+    els.end.hidden = true; els.end.disabled = true;
+    els.timer.classList.add('off'); els.timer.classList.remove('warn');
   }
   window.addEventListener('pagehide', function () { stop(''); });
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !box.hidden && $('demoDoc') && $('demoDoc').hidden) { stop('已結束通話'); box.hidden = true; } });
