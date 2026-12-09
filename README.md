@@ -19,6 +19,7 @@
 | 我的提問紀錄 | 寫入 `S_coach.mdb` 的 qlog，依員工代號區分 | 存在使用者自己瀏覽器的 localStorage（最多 50 筆，不上傳，可清除） |
 | 回饋、審核答案 | 寫入 `S_coach.mdb`（fb），臨床教師審核 | 不保存；回饋按鈕只回傳成功 |
 | 語音提問／朗讀 | （尚未提供） | Web Speech API：說完自動送出；AI 回答可朗讀、可設定自動朗讀 |
+| 即時語音對話 | （尚未提供） | Gemini Live API：像打電話問學姊，AI 先查標準再用語音回答，可打斷，每次最長 3 分鐘 |
 | 拍照查標準 | （規劃：上傳院內 ASP，由 Ollama 視覺模型辨識） | 壓縮到長邊 1024px 後由 Gemini 辨識；失敗時改用瀏覽器內 CLIP。結果帶入問題由使用者確認 |
 | 管理頁面 | 索引管理、提問紀錄、回饋審核、同義詞、AI 連線測試、初始化 | 無 |
 | 介面 | `S_coach.asp` + `S_coach_layout.asp` + `css/S_coach.css` | 同一份 CSS 的複本（`demo/css/S_coach.css`）；HTML 與前端程式由正式版轉出 |
@@ -75,7 +76,7 @@ flowchart LR
 
 **索引建立（管理者，`S_coach_build.asp`）**：① 從 `amend_work.mdb` 的 `catalog` 同步標準清單、PDF 檔名與教學影片（停用的標準自動移除）→ ② 用 `pdftotext` 把 PDF 轉成文字、依頁切成約 `SC_CHUNK_LEN` 字的段落，寫入 `chunk`。查詢時只讀索引，不直接讀 `amend_work.mdb`。
 
-## 示範版架構（Gemini，`feature/gemini` 分支）
+## 示範版架構（Gemini）
 
 ```mermaid
 flowchart LR
@@ -83,17 +84,25 @@ flowchart LR
     UI["index.html + app.js"]
     MOCK["mock_api.js<br/>檢索 sample_standards.json<br/>規則式摘錄（備援）"]
     MM["multimodal.js<br/>壓縮圖片 1024px<br/>CLIP（備援）"]
+    LIVE["live.js<br/>麥克風 16kHz PCM・播放 24kHz<br/>逐字稿・波形・倒數 3 分鐘"]
   end
-  subgraph Vercel["Vercel 伺服器函式"]
-    ASK["demo/api/ask.js<br/>金鑰 GEMINI_API_KEY<br/>每 IP 每分鐘 5 次<br/>核對段落是否為範例原文"]
+  subgraph Vercel["Vercel 伺服器函式（demo/api/）"]
+    ASK["ask.js<br/>金鑰 GEMINI_API_KEY<br/>每 IP 每分鐘 5 次<br/>核對段落是否為範例原文"]
+    TOK["live-token.js<br/>金鑰 GEMINI_API_KEY<br/>每 IP 每 10 分鐘 3 次"]
   end
   GEM["Gemini Interactions API<br/>GEMINI_MODEL 常數"]
+  GLIVE["Gemini Live API（WebSocket）<br/>LIVE_MODEL 常數"]
   UI --> MOCK
   MOCK -- "問題＋最相關 2～3 段原文" --> ASK
   MM -- "圖片（≤2MB）" --> ASK
   ASK -- "system_instruction＋response_format（JSON schema）" --> GEM
   GEM -- "answer・citations・found" --> ASK
   ASK -- "出處以伺服器段落資料校正、數值檢查" --> MOCK
+  LIVE -- "① 要通行證" --> TOK
+  TOK -- "② auth_tokens（用 1 次、30 秒內連線、3.5 分鐘失效、鎖定 setup）" --> GLIVE
+  LIVE <-- "③ WebSocket：語音 ⇄ 語音＋逐字稿" --> GLIVE
+  GLIVE -- "④ toolCall search_standards(query)" --> LIVE
+  LIVE -- "⑤ DEMO.retrieve：同一套檢索的 2～3 段原文" --> MOCK
 ```
 
 **問答（依 rag-implementation）**
@@ -121,14 +130,36 @@ flowchart LR
 
 1. Vercel 設定維持不變：Root Directory `demo`，Framework Preset `Other`，Build Command、Output Directory 留空。
 2. Project Settings → Environment Variables 新增 `GEMINI_API_KEY`（勾 Production／Preview），存檔後**重新部署**（環境變數只對新的部署生效）。
-3. 部署完成後，在該次 Deployment 的 Resources（Functions）應看到 `api/ask`。
+3. 部署完成後，在該次 Deployment 的 Resources（Functions）應看到 `api/ask` 與 `api/live-token`。
 4. `demo/api/ask.js` 用 `require('../sample_standards.json')` 讀範例資料，Vercel 會一起打包；`demo/` 仍不引用資料夾外的任何檔案。
+
+**即時語音對話（Gemini Live API）**
+
+1. 按提問列下方的「🎙️ 即時對話」，先顯示提醒：「語音會傳送至 Google Gemini 處理，請勿說出病人或個人資料」，按「開始通話」後才會要求麥克風權限。
+2. `live.js` 向 `/api/live-token` 要通行證。`demo/api/live-token.js` 用 `GEMINI_API_KEY` 呼叫 `POST /v1beta/auth_tokens`，條件是：只能用 1 次、30 秒內必須開始連線、3 分 30 秒後失效。通行證同時鎖定模型、系統指令、工具與逐字稿設定（`bidiGenerateContentSetup`），前端無法把它改成別的用途。金鑰不會傳到前端。
+3. 瀏覽器用通行證直接以 WebSocket 連到 Gemini（`BidiGenerateContentConstrained?access_token=…`），每 100ms 送出一段 16kHz 16-bit PCM 麥克風音訊，再把 AI 回傳的 24kHz 語音依序播放。
+4. 系統指令規定：每個問題都要先呼叫 `search_standards`，只能根據回傳段落回答，口語、簡短，開頭說出標準名稱；查不到就說「這部分標準沒有寫，請詢問臨床教師」；不提供個別病人的處置建議。工具宣告為 `BLOCKING`，所以 AI 會等查詢結果回來才開口。
+5. `search_standards(query)` 在瀏覽器內執行：`DEMO.retrieve` 用與文字提問相同的檢索查 `sample_standards.json`，回傳最相關的 2～3 段原文（標準編號、名稱、頁碼）。查不到時 `found:false`，並附上要 AI 回答「標準沒有寫」的說明。
+6. 畫面會顯示：通話狀態、音量波形（藍色是你的聲音、綠色是 AI 語音）、剩餘時間、「結束」按鈕，以及雙方的逐字稿。每則 AI 回答旁會列出引用的標準（只列回答中說出名稱的標準，可點開原文）。
+7. 打斷：麥克風在 AI 說話時持續傳送，Gemini 偵測到你開口就送出 `interrupted`，前端立刻停止播放，並在該則回答標示「（已打斷）」。建議戴耳機，避免 AI 的聲音被麥克風收進去。
+8. 時間到 3 分鐘、收到 `goAway` 或按「結束」時，關閉連線並停止麥克風，逐字稿會保留，可以「再撥一次」。
+9. 遇到以下情況會顯示原因，並提供「改用 🎤 語音提問」按鈕（瀏覽器不支援語音辨識時改為文字提問）：瀏覽器不支援（需 https、WebSocket、AudioWorklet）、麥克風被拒或找不到、伺服器沒有金鑰、10 分鐘內超過 3 次、額度用完、連線失敗。
+
+| 項目 | 內容 |
+|---|---|
+| 模型 | `demo/api/live-token.js` 的 `LIVE_MODEL`＝`gemini-4-live`（gemini-live-api-dev Skill 列出的目前 Live 模型，預設快速模式，不開 thinking） |
+| 免費額度 | 官方模型頁的 Free Tier 欄位寫明輸入與輸出都是「Free of charge」，**免費方案可以使用**。免費方案的限制是 65,000 TPM（RPM、RPD 未設定）。⚠ 免費方案的內容「Used to improve our products: Yes」，所以必須提醒不要說出病人或個人資料 |
+| 次數 | 每個 IP 每 10 分鐘最多取得 3 次通行證。與 `ask.js` 一樣是函式實例記憶體內的計數，屬於盡力而為的保護 |
+| 時間 | 前端倒數 3 分鐘自動結束；通行證 3 分 30 秒後失效，作為伺服器端的上限。⚠ 官方文件沒有說明通行證失效時，進行中的連線是否會被切斷，所以實際上限以前端倒數為主 |
+| 語言 | 官方文件沒有列出 `zh-TW`／`cmn-TW` 的 `languageCode`，所以不設定，改在系統指令要求「台灣繁體中文口語」（原生語音模型會自動判斷語言） |
+| 測試 | 用本機模擬的 Live WebSocket 伺服器，搭配 Chrome 假麥克風做端對端測試：setup、16kHz 音訊上傳、工具呼叫、引用標準、打斷、查不到、結束通話、額度用完的提示都正常。**尚未用真的金鑰連 Gemini 測試** |
 
 ## 引用的 Skill
 
 | Skill | 位置 | 用在哪裡 |
 |---|---|---|
 | gemini-api-dev | `.claude/skills/gemini-api-dev` | 模型選擇（Skill 列出的 Flash 系列 `gemini-3.5-flash-lite`）、Interactions API（`POST /v1beta/interactions`）、`system_instruction`、structured output（`response_format`＋JSON schema）、圖片輸入（`type:image`＋base64）、`store:false` |
+| gemini-live-api-dev | `.claude/skills/gemini-live-api-dev` | 即時語音對話：Live 模型選擇（`gemini-4-live`）、`v1beta` 臨時通行證（`POST /v1beta/auth_tokens`，前端不碰金鑰）、WebSocket 協定（`setup`、`realtimeInput.audio` 16kHz PCM、24kHz 輸出、`inputAudioTranscription`／`outputAudioTranscription`）、function calling（`toolCall`／`toolResponse`、`BLOCKING`）、打斷（`interrupted` 時清空播放佇列）、`goAway`、建議戴耳機 |
 | rag-implementation | `.claude/skills/rag-implementation` | 先檢索再生成（沿用原本的關鍵詞＋同義詞檢索，取前 3 段）、附出處的 RAG 提示詞（「只用提供的內容，找不到就說找不到」）、structured output 回傳答案＋出處、faithfulness 檢查（數值是否出現在原文） |
 
 ## 檔案結構
@@ -154,14 +185,16 @@ src/asp/
   css/S_coach.css       共用樣式（正式版與示範版共用）
 demo/
   api/ask.js            Vercel 伺服器函式：呼叫 Gemini（問答、拍照），金鑰只在這裡
+  api/live-token.js     Vercel 伺服器函式：產生即時語音對話用的短效通行證
   index.html            示範版頁面（由正式版版面轉成靜態 HTML）
   app.js                前端程式（複製自 S_coach.asp，差異處標 [DEMO]）
   mock_api.js           本機 API：讀 JSON、檢索、送 /api/ask 給 Gemini（失敗退回規則式摘錄）、寫入提問紀錄
   multimodal.js         語音提問、朗讀回答、拍照查標準（recognizeImage：Gemini，備援 CLIP）
+  live.js               即時語音對話（Gemini Live API、search_standards 工具、逐字稿、打斷）
   history_store.js      提問紀錄的 localStorage 讀寫（全部包 try/catch）
   my.html, my.js        我的提問紀錄（比照 S_coach_my.asp）
   sample_standards.json 4 份虛構的護理技術範例＋拍照辨識用的英文描述（clip_labels）
-  demo.css              示範版額外樣式（PDF 視窗、語音與拍照）
+  demo.css              示範版額外樣式（PDF 視窗、語音與拍照、即時對話）
   css/S_coach.css       正式版樣式的複本（讓 demo/ 可單獨部署）
 tests/
   questions.md          測試題庫範本
