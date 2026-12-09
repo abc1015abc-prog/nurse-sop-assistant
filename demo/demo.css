@@ -54,3 +54,12 @@
 .mm-speak{margin-left:auto;height:28px;padding:0 10px;font-size:12.5px}
 .mm-speak.on{background:var(--primary-50);color:var(--primary-700)}
 @media (max-width:640px){.main{padding-bottom:260px}.mm-btn{width:36px;height:36px}.mm-top li{grid-template-columns:minmax(0,1fr) 60px 40px}}
+
+/* ---------- [DEMO] 底部固定聲明（Gemini 版）：提問列往上移，避免被遮住 ---------- */
+:root{--demo-foot-h:34px}
+.demo-foot{position:fixed;left:0;right:0;bottom:0;z-index:40;min-height:var(--demo-foot-h);display:flex;align-items:center;justify-content:center;
+  padding:6px 16px;background:#FFF8E6;border-top:1px solid #F0D58C;color:#6B4E00;font-size:12px;line-height:1.5;text-align:center}
+.composer{bottom:var(--demo-foot-h)}
+.main{padding-bottom:calc(250px + var(--demo-foot-h))}
+@media (max-width:640px){:root{--demo-foot-h:54px}.main{padding-bottom:calc(260px + var(--demo-foot-h))}}
+.sidebar{bottom:var(--demo-foot-h)}

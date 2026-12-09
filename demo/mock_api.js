@@ -4,7 +4,9 @@
  *   正式版：前端 post() → S_coach_api.asp → 檢索 S_coach.mdb（由 amend_work.mdb
  *           與標準 PDF 建立的索引）→ 呼叫院內 Ollama
  *   示範版：前端 post() → DEMO.post()（本檔）→ 檢索 sample_standards.json
- *           → 以規則「模擬」AI 整理（直接摘錄原文句子，不是真正的語言模型）
+ *           → 最相關的 2～3 段原文＋問題送到 /api/ask（Vercel 伺服器函式）→ Gemini 整理
+ *           → 沒有金鑰、超過額度、API 失敗或本機開檔時，退回規則式摘錄（fakeAI）
+ *             並在畫面顯示「AI 暫時無法使用」
  *
  *   回傳的 JSON 欄位與 S_coach_api.asp 相同，所以 app.js 的畫面程式不用改。
  *   提問紀錄（正式版 qlog）改存瀏覽器 localStorage，見 history_store.js；act=getlog 由此讀回。
@@ -195,9 +197,35 @@
   function srcRow(ch, n) { return extend(stdInfo(STDS[ch.code]), { n: n, id: ch.id, page: ch.page, text: ch.text }); }
   function extend(o, p) { for (var k in p) o[k] = p[k]; return o; }
 
-  // 模擬 AI：從引用段落中挑出含查詢重點的句子，原文照錄並加上 [來源n]
+  // ---------- Gemini（/api/ask，見 demo/api/ask.js）----------
+  //   金鑰只在伺服器端；前端只送問題與範例原文段落，收到的 answer 帶 [來源n]，
+  //   畫面沿用 app.js 的 renderAI（出處轉「標準編號 p.頁碼」、檢查數值是否出現在原文）
+  var AI_API = '/api/ask', AI_PASSAGES = 3, MAX_Q = 200;
+  var AI_FAIL = {
+    nokey: '伺服器尚未設定 AI 金鑰', quota: '已超過 AI 免費額度', ratelimit: '每分鐘查詢次數已達上限，請稍後再試',
+    toolong: '問題超過 ' + MAX_Q + ' 字', toolarge: '圖片超過 2MB', badinput: '送出的資料格式不符',
+    upstream: 'AI 服務沒有回應', noapi: '這個網址沒有部署 AI 服務', network: '無法連線到 AI 服務'
+  };
+  function aiErr(code) { var e = new Error(AI_FAIL[code] || AI_FAIL.upstream); e.code = code; return e; }
+  function callAI(body) {
+    if (location.protocol === 'file:') return Promise.reject(aiErr('noapi'));
+    return fetch(AI_API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json().catch(function () { return { ok: 0, code: r.status === 404 || r.status === 405 || r.status === 501 ? 'noapi' : 'upstream' }; }); },
+            function () { return { ok: 0, code: 'network' }; })
+      .then(function (j) { if (!j || !j.ok) throw aiErr(j && j.code); return j; });
+  }
+  function geminiAI(d, q) {
+    if (Array.from(String(q)).length > MAX_Q) return Promise.reject(aiErr('toolong'));
+    var ps = d.sources.slice(0, AI_PASSAGES).map(function (s) { return { n: s.n, code: s.code, page: s.page, text: s.text }; });
+    return callAI({ mode: 'ask', q: q, passages: ps }).then(function (j) {
+      return { message: { role: 'assistant', content: String(j.answer || '') },
+        gemini: { model: j.model, found: !!j.found, citations: j.citations || [], unverified: j.unverified || [] } };
+    });
+  }
+
+  // 規則式摘錄（AI 無法使用時的備援）：從引用段落中挑出含查詢重點的句子，原文照錄並加上 [來源n]
   function fakeAI(d) {
-    var a = analyze(d.q), lines = ['以下依示範標準摘錄整理重點（示範版以規則模擬 AI 輸出，正式版由院內 Ollama 產生）：'];
+    var a = analyze(d.q), lines = ['以下依示範標準摘錄原文句子（規則式摘錄，不是語言模型）：'];
     var byStd = {}, order = [];
     d.sources.forEach(function (s) { if (!byStd[s.code]) { byStd[s.code] = []; order.push(s.code); } byStd[s.code].push(s); });
     order.forEach(function (code) {
@@ -285,6 +313,7 @@
     data: function () { return DATA; },
     types: TYPES,
     aiOn: true,
+    callAI: callAI,                                  // multimodal.js 拍照辨識也走 /api/ask
     std: function () {   // [編號, 名稱, 分類, 影片, 已建索引, 修改日, 單位]
       return (DATA.standards || []).map(function (s) { return [s.code, s.title, s.cat || '', s.video || '', 1, s.rev_date || '', s.unit || '']; });
     },
@@ -294,20 +323,25 @@
         if (f.act === 'ask') {
           r = ask(f);
           var isAI = String(f.ai) === '1' && r.status === 'ok';
-          if (isAI) r.ai = fakeAI(r);
+          // 第 2 步：先請 Gemini 整理；失敗時退回規則式摘錄，畫面顯示「AI 暫時無法使用」
+          var wait = !isAI ? delay(r, 300) : geminiAI(r, f.orig || f.q).then(function (ai) {
+            r.ai = ai; r.aiBy = 'gemini'; return r;
+          }, function (e) {
+            r.ai = fakeAI(r); r.aiBy = 'rule'; r.aiFallback = e.message; return r;
+          });
           // 第 2 步（AI 整理，nolog=1）：更新第 1 步建立的同一筆紀錄（同正式版 SaveResp）
           if (String(f.nolog) === '1') {
             r.logId = +f.logid || 0;
-            return delay(r, isAI ? 1200 : 300).then(function (x) {
-              if (isAI && x.logId) safe(function () { HIST.update(x.logId, { resp: x, aiText: plainAI(x.ai), result: 'ok+AI' }); });
+            return wait.then(function (x) {
+              if (isAI && x.logId) safe(function () { HIST.update(x.logId, { resp: x, aiText: plainAI(x.ai), result: x.aiBy === 'gemini' ? 'ok+AI' : 'ok+規則' }); });
               return x;
             });
           }
           // 第 1 步：建立紀錄；AI 改寫關鍵詞後重查（replog）時，刪掉前一筆（同正式版）
           if (+f.replog) safe(function () { HIST.remove(f.replog); });
-          return delay(r, isAI ? 1200 : 300).then(function (x) {
+          return wait.then(function (x) {
             x.logId = safe(function () {
-              return HIST.add({ mode: 'ask', q: x.q, result: isAI ? 'ok+AI' : resultOf(x), refs: refsOf(x),
+              return HIST.add({ mode: 'ask', q: x.q, result: isAI ? (x.aiBy === 'gemini' ? 'ok+AI' : 'ok+規則') : resultOf(x), refs: refsOf(x),
                 aiText: isAI ? plainAI(x.ai) : '',
                 resp: x.status === 'ok' || x.status === 'low' ? x : null });   // 同正式版：找不到的題目不保存回答，紀錄頁顯示「再問一次」
             }, Date.now());
