@@ -314,6 +314,13 @@
     types: TYPES,
     aiOn: true,
     callAI: callAI,                                  // multimodal.js 拍照辨識也走 /api/ask
+    // 即時語音對話（live.js）的 search_standards 工具：用同一套檢索找最相關的 2～3 段原文
+    retrieve: function (q, n) {
+      var r = ask({ q: String(q || '') });
+      var srcs = (r.sources || []).slice(0, n || 3);
+      return { status: r.status, found: (r.status === 'ok' || r.status === 'low') && srcs.length > 0, weak: r.status === 'low',
+        passages: srcs.map(function (s) { return { code: s.code, title: plainTitle(s.title), page: s.page, text: s.text }; }) };
+    },
     std: function () {   // [編號, 名稱, 分類, 影片, 已建索引, 修改日, 單位]
       return (DATA.standards || []).map(function (s) { return [s.code, s.title, s.cat || '', s.video || '', 1, s.rev_date || '', s.unit || '']; });
     },
