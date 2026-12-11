@@ -218,7 +218,7 @@
     if (Array.from(String(q)).length > MAX_Q) return Promise.reject(aiErr('toolong'));
     var ps = d.sources.slice(0, AI_PASSAGES).map(function (s) { return { n: s.n, code: s.code, page: s.page, text: s.text }; });
     return callAI({ mode: 'ask', q: q, passages: ps }).then(function (j) {
-      return { message: { role: 'assistant', content: String(j.answer || '') },
+      return { message: { role: 'assistant', content: String(j.answer || '') }, speech: String(j.speech || ''),   // speech：朗讀用台灣口語版
         gemini: { model: j.model, found: !!j.found, citations: j.citations || [], unverified: j.unverified || [] } };
     });
   }

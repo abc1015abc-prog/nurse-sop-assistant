@@ -229,7 +229,8 @@ tests/
 | 功能 | 使用方式 | 技術 |
 |---|---|---|
 | 語音提問 | 按輸入框左邊的 🎤，按鈕變紅閃動時說出問題；停頓後自動填入並送出。錄音中再按一次可停止 | Web Speech API `SpeechRecognition`，`lang = zh-TW` |
-| 朗讀回答 | 每則 AI 回答右上角「🔊 朗讀」，再按一次停止；朗讀時略過出處（CP902 p.2）、標準編號與符號 | `speechSynthesis`，優先選 zh-TW 語音，語速 0.95 |
+| 朗讀回答 | 每則 AI 回答右上角「🔊 朗讀」，再按一次停止。念的是 Gemini 回傳的 `speech`（台灣口語、親切學姊語氣短句，縮寫與單位改口語念法，最後說「出處在○○標準」）；沒有 `speech`（規則式摘錄、舊紀錄）時改念答案，先去掉符號、出處與括號 | `speechSynthesis`，rate 1.05、pitch 1。自動挑語音：Microsoft 曉臻（HsiaoChen）→ 曉雨（HsiaoYu）→ 雲哲（YunJhe）自然語音 → Google 國語（臺灣）→ 其他 zh-TW 語音 → 瀏覽器預設 |
+| 朗讀語音 | 提問列下方「朗讀語音」下拉選單列出這個瀏覽器的 zh-TW 語音，選了會試聽並記住（localStorage `sc_demo_voice`）；選「自動」回到自動挑選 | Chrome 的語音清單在 `voiceschanged` 後才完整（Google 語音要連網載入），所以清單變動時會重新挑選 |
 | 自動朗讀 | 提問列下方「回答自動朗讀」開關，設定存在 localStorage（`sc_demo_autoread`） | 讀寫包 try/catch，無法使用時只是不記住 |
 
 - 語音辨識只支援 **Chrome、Edge**（Safari 部分支援）；Firefox 會隱藏麥克風並提示「請改用 Chrome 或 Edge」。
