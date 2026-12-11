@@ -1,7 +1,8 @@
 /* =====================================================================
  * 護理標準查詢助理  示範版  多模態功能（multimodal.js）
  *   1. 語音提問：Web Speech API SpeechRecognition（zh-TW），說完自動送出
- *   2. 朗讀回答：speechSynthesis（優先 zh-TW 語音，語速 0.95），可設定自動朗讀
+ *   2. 朗讀回答：speechSynthesis（優先 Microsoft 台灣自然語音、Google 國語（臺灣），語速 1.05），
+ *      念 Gemini 回傳的口語版 speech；可自選朗讀語音、可設定自動朗讀
  *   3. 拍照查標準：圖片壓縮到長邊 1024px → /api/ask 由 Gemini 辨識護理技術與醫材並對應到
  *      範例標準；AI 無法使用時改用瀏覽器內 transformers.js + CLIP（Xenova/clip-vit-base-patch32）
  *      zero-shot 分類 → 帶入問題，讓使用者確認後再送出
@@ -91,40 +92,129 @@
    * 2. 朗讀回答
    * ================================================================= */
   var TTS = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
-  var AUTO_KEY = 'sc_demo_autoread', voice = null, speakingBtn = null, speakSeq = 0;
-  var autoBox = $('mmAuto');
+  var AUTO_KEY = 'sc_demo_autoread', VOICE_KEY = 'sc_demo_voice', voice = null, speakingBtn = null, speakSeq = 0;
+  var RATE = 1.05, PITCH = 1;
+  var autoBox = $('mmAuto'), voiceSel = $('mmVoice');
 
-  function pickVoice() {
-    var vs = window.speechSynthesis.getVoices() || [];
-    function find(re) { for (var i = 0; i < vs.length; i++) if (re.test(vs[i].lang)) return vs[i]; return null; }
-    voice = find(/^zh[-_]TW$/i) || find(/^zh[-_](HK|Hant)/i) || find(/^(zh|cmn)/i) || null;   // 優先台灣中文
+  /* ---------- 挑朗讀語音 ----------
+   * 自動挑選順序：Microsoft 台灣自然語音（HsiaoChen → HsiaoYu → YunJhe）→ Google 國語（臺灣）
+   *   → 其他 lang 為 zh-TW 的語音 → 都沒有才交給瀏覽器預設（仍指定 lang = zh-TW）。
+   * 使用者在「朗讀語音」下拉選單選的語音優先，記在 localStorage（sc_demo_voice，存 voiceURI）。
+   * Chrome 的語音清單是非同步載入的，要等 voiceschanged 之後才拿得到；Edge、Safari 有時一開始
+   * 就有清單且不再觸發 voiceschanged，所以「清單已經有內容」時也先挑一次，voiceschanged 時再重挑。 */
+  // Edge 的語音名稱是中文（例：Microsoft 曉臻 Online (Natural)），所以英文、中文名稱都要比對
+  var PREFER = [/HsiaoChen|曉臻/i, /HsiaoYu|曉雨/i, /YunJhe|雲哲/i];
+  function isTW(v) { return /^zh[-_]TW$/i.test(v.lang) || /Taiwan|臺灣|台灣/.test(v.name); }
+  function allVoices() { try { return window.speechSynthesis.getVoices() || []; } catch (e) { return []; } }
+  function autoVoice(vs) {
+    for (var i = 0; i < PREFER.length; i++) {
+      var hit = vs.filter(function (v) { return PREFER[i].test(v.name); })
+        .sort(function (a, b) { return /Natural/i.test(b.name) - /Natural/i.test(a.name); })[0];   // 同名時優先 Natural
+      if (hit) return hit;
+    }
+    return vs.filter(function (v) { return /Google\s*國語|Google.*Taiwan/i.test(v.name); })[0]
+      || vs.filter(isTW)[0] || null;
   }
+  function shortName(v) {
+    return v.name.replace(/^Microsoft\s+/, '').replace(/\s*-\s*Chinese \([^)]*Taiwan[^)]*\)\s*$/i, '').replace(/\s*Online\s*\(Natural\)/i, '（自然語音）');
+  }
+  function pickVoice() {
+    var vs = allVoices();
+    if (!vs.length) return;                       // 清單還沒載入，等 voiceschanged
+    var rank = function (v) { for (var i = 0; i < PREFER.length; i++) if (PREFER[i].test(v.name)) return i; return /Google/.test(v.name) ? 3 : 4; };
+    var tw = vs.filter(isTW).sort(function (a, b) { return rank(a) - rank(b); }), saved = lsGet(VOICE_KEY), auto = autoVoice(vs);
+    var mine = saved ? tw.filter(function (v) { return v.voiceURI === saved; })[0] : null;
+    voice = mine || auto;
+    if (!voiceSel) return;
+    voiceSel.innerHTML = '';
+    if (!tw.length) {
+      voiceSel.innerHTML = '<option value="">此瀏覽器沒有台灣中文語音（使用預設）</option>';
+      voiceSel.disabled = true;
+    } else {
+      voiceSel.disabled = false;
+      voiceSel.appendChild(new Option('自動' + (auto ? '（' + shortName(auto) + '）' : ''), ''));
+      tw.forEach(function (v) { voiceSel.appendChild(new Option(shortName(v) + (v.localService ? '' : '・線上'), v.voiceURI)); });
+      voiceSel.value = mine ? mine.voiceURI : '';
+    }
+    voiceSel.title = '目前朗讀語音：' + (voice ? voice.name + '（' + voice.lang + '）' : '瀏覽器預設');
+  }
+  window.scCurrentVoice = function () { return voice ? { name: voice.name, lang: voice.lang, voiceURI: voice.voiceURI, local: voice.localService } : null; };
 
   if (!TTS) {
     $('mmAutoWrap').hidden = true;
+    if ($('mmVoiceWrap')) $('mmVoiceWrap').hidden = true;
   } else {
     pickVoice();
     if (window.speechSynthesis.addEventListener) window.speechSynthesis.addEventListener('voiceschanged', pickVoice);
     else window.speechSynthesis.onvoiceschanged = pickVoice;
     autoBox.checked = lsGet(AUTO_KEY) === '1';
     autoBox.onchange = function () { lsSet(AUTO_KEY, autoBox.checked ? '1' : '0'); if (!autoBox.checked) stopSpeaking(); };
+    if (voiceSel) voiceSel.onchange = function () {
+      if (voiceSel.value) lsSet(VOICE_KEY, voiceSel.value);
+      else { try { window.localStorage.removeItem(VOICE_KEY); } catch (e) { } }
+      pickVoice();
+      speakText('你好，我是護理標準查詢助理，有問題可以直接問我喔。', null);   // 試聽
+    };
   }
 
-  // 回答文字 → 朗讀用文字：去掉出處（CP902 p.2）、標準編號、Markdown 與 ⚠ 等符號
-  function textForSpeech(box) {
-    var c = box.querySelector('.answer').cloneNode(true);
-    Array.prototype.forEach.call(c.querySelectorAll('.cite,.banner'), function (n) { n.remove(); });
-    Array.prototype.forEach.call(c.querySelectorAll('li,div'), function (n) { n.appendChild(document.createTextNode('\n')); });
-    return c.textContent
-      .replace(/^以下依示範標準[^\n]*\n/, '')                   // 示範版固定開頭說明不朗讀
+  /* ---------- 書面 → 台灣口語念法 ----------
+   * 醫療縮寫、單位改成口語（q4h → 每 4 小時一次、mL → 毫升、IV → 靜脈注射）。
+   * 不用 lookbehind（舊版 Safari 不支援），以「前一個字不是英文字母」判斷邊界。 */
+  var ABBR = [
+    [/q\s*(\d{1,2})\s*h(?:rs?)?/gi, '每 $1 小時一次'], [/qd/gi, '每天一次'], [/qod/gi, '隔天一次'], [/bid/gi, '一天兩次'],
+    [/tid/gi, '一天三次'], [/qid/gi, '一天四次'], [/qhs|hs/gi, '睡前'], [/prn/gi, '需要時'], [/stat/gi, '立即'],
+    [/IV/g, '靜脈注射'], [/IM/g, '肌肉注射'], [/SC|SQ/g, '皮下注射'], [/PO/g, '口服'], [/NPO/g, '禁食']
+  ];
+  var UNITS = [
+    [/mmHg/g, '毫米汞柱'], [/mL|ml|c\.?c\.?/g, '毫升'], [/mcg|μg/g, '微克'], [/mg/g, '毫克'], [/kg/g, '公斤'],
+    [/cm/g, '公分'], [/mm/g, '毫米'], [/°C|℃/g, '度'], [/mins?/g, '分鐘'], [/hrs?|h/g, '小時'], [/g(?![A-Za-z])/g, '公克']
+  ];
+  function wordRe(re) { return new RegExp('(^|[^A-Za-z])(' + re.source + ')(?![A-Za-z])', re.flags); }
+  var ABBR_RE = ABBR.map(function (a) { return [wordRe(a[0]), a[0], a[1]]; });
+  function spokenize(t) {
+    t = String(t || '')
+      // 速率：「100 mL/hr」→「每小時 100 mL」、「20 滴/min」→「每分鐘 20 滴」（單位再由下面換成口語）
+      .replace(/(\d+(?:\.\d+)?)\s*([A-Za-zμ.]+|滴|毫升)\s*\/\s*(?:hrs?|h|小時)(?![A-Za-z])/g, '每小時 $1 $2')
+      .replace(/(\d+(?:\.\d+)?)\s*([A-Za-zμ.]+|滴|毫升)\s*\/\s*(?:mins?|分鐘?)(?![A-Za-z])/g, '每分鐘 $1 $2');
+    ABBR_RE.forEach(function (a) {
+      t = t.replace(a[0], function (m, pre, word) { return pre + word.replace(new RegExp('^' + a[1].source + '$', a[1].flags.replace('g', '')), a[2]); });
+    });
+    UNITS.forEach(function (u) {   // 只換緊接在數字後面的單位，例如「5 mL」「37.5℃」
+      t = t.replace(new RegExp('(\\d)\\s*(?:' + u[0].source + ')(?![A-Za-z])', 'g'), '$1 ' + u[1]);
+    });
+    return t;
+  }
+  // 朗讀前的共同清理：去掉網址、出處編號、條列等符號與括號；括號內是出處、編號、網址就整段不念，
+  // 其他補充（例如「手套（無菌）」）保留內容、只拿掉括號
+  var REF_IN_PAREN = /來源|出處|參見|見附|附件|示範|p\.\s*\d|第\s*\d+\s*頁|https?:|^\s*[A-Z]{2,4}\d{2,4}/;
+  function cleanSpeech(t) {
+    return String(t || '')
+      .replace(/https?:\/\/\S+/g, '')
       .replace(/\[來源\s*\d+\]/g, '')
-      .replace(/\b[A-Z]{2,4}\d{2,4}(?:-\d+)?\b/g, '')         // 標準編號，例 CP902
-      .replace(/\bp\.\s*\d+/gi, '')                           // 頁碼
-      .replace(/[⚠#*_`>|【】\[\]]/g, ' ')
-      .replace(/（示範）/g, '')
+      .replace(/（([^（）]*)）|\(([^()]*)\)|\[([^\[\]]*)\]/g, function (m, a, b, c) {
+        var x = a != null ? a : b != null ? b : c;
+        return REF_IN_PAREN.test(x) ? '' : ' ' + x + ' ';
+      })
+      .replace(/【([^】]*)】/g, '$1')
+      .replace(/^\s*(?:[-*•●・]|\d+[.、)])\s*/gm, '')
+      .replace(/[⚠#*_`>|「」『』]/g, ' ')
       .replace(/[ \t]+/g, ' ')
       .replace(/\s*\n\s*/g, '\n')
       .trim();
+  }
+
+  // 朗讀內容：Gemini 回傳的 speech（口語版，在 .ai-box 的 data-speech）；沒有時改念答案（去掉符號與括號）
+  function textForSpeech(box) {
+    if (box.dataset.speech) return spokenize(cleanSpeech(box.dataset.speech));
+    var c = box.querySelector('.answer').cloneNode(true);
+    Array.prototype.forEach.call(c.querySelectorAll('.cite,.banner'), function (n) { n.remove(); });
+    Array.prototype.forEach.call(c.querySelectorAll('li,div'), function (n) { n.appendChild(document.createTextNode('\n')); });
+    var t = c.textContent
+      .replace(/^以下依示範標準[^\n]*\n/, '')                   // 示範版固定開頭說明不朗讀
+      .replace(/\b[A-Z]{2,4}\d{2,4}(?:-\d+)?\b/g, '')         // 標準編號，例 CP902
+      .replace(/\bp\.\s*\d+/gi, '')                           // 頁碼
+      .replace(/（示範）/g, '');
+    return spokenize(cleanSpeech(t));
   }
   // Chrome 朗讀太長的句子會中斷，切成約 120 字以內的段落依序朗讀
   function chunks(t) {
@@ -148,16 +238,19 @@
     if (TTS) window.speechSynthesis.cancel();
     setBtn(speakingBtn, false); speakingBtn = null;
   }
-  function speak(box, btn) {
+  function speak(box, btn) { speakText(textForSpeech(box), btn); }
+  function speakText(text, btn) {
     stopSpeaking();
-    var parts = chunks(textForSpeech(box)), seq = speakSeq;
+    var parts = chunks(text), seq = speakSeq;
     if (!parts.length) return;
     speakingBtn = btn; setBtn(btn, true);
+    if (!voice) pickVoice();             // 第一次朗讀時語音清單可能剛載入
+    try { console.info('[朗讀] 語音：' + (voice ? voice.name + '（' + voice.lang + '）' : '瀏覽器預設（zh-TW）') + '，rate ' + RATE + '，pitch ' + PITCH); } catch (e) { }
     setTimeout(function () {             // cancel 後立刻 speak 在 Chrome 偶爾會無聲，稍等一下
       if (seq !== speakSeq) return;
       parts.forEach(function (p, i) {
         var u = new SpeechSynthesisUtterance(p);
-        u.lang = 'zh-TW'; u.rate = 0.95;
+        u.lang = voice ? voice.lang : 'zh-TW'; u.rate = RATE; u.pitch = PITCH;
         if (voice) u.voice = voice;
         if (i === parts.length - 1) u.onend = function () { if (seq === speakSeq) { setBtn(btn, false); speakingBtn = null; } };
         u.onerror = function (e) { if (seq === speakSeq && e.error !== 'interrupted' && e.error !== 'canceled') { setBtn(btn, false); speakingBtn = null; } };

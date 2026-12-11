@@ -283,7 +283,7 @@ function aiBlock(d,id){
   // [DEMO] Gemini 無法使用時改用規則式摘錄（mock_api.js 設 aiFallback），標示「AI 暫時無法使用」
   if(aiText&&d.aiFallback) return '<div class="banner warn">'+icon('i-info')+'<div><b>AI 暫時無法使用</b>（'+esc(d.aiFallback)+'），以下改用規則式摘錄標準原文句子。</div></div>'+
                     '<div class="ai-box arrive"><div class="ai-title">規則式摘錄（非 AI）</div><div class="answer">'+renderAI(aiText,d.sources,id)+'</div></div>';
-  if(aiText) return '<div class="ai-box arrive"><div class="ai-title"><svg class="done-check" viewBox="0 0 20 20"><circle cx="10" cy="10" r="9"/><path d="m6 10.5 2.6 2.6L14 7.6"/></svg>'+(d.aiBy==='gemini'?'Gemini 依下方標準原文整理的重點':'AI 依下方標準原文整理的重點')+'</div>'+   // [DEMO] 標示 Gemini
+  if(aiText) return '<div class="ai-box arrive"'+(d.ai.speech?' data-speech="'+esc(d.ai.speech)+'"':'')+'><div class="ai-title"><svg class="done-check" viewBox="0 0 20 20"><circle cx="10" cy="10" r="9"/><path d="m6 10.5 2.6 2.6L14 7.6"/></svg>'+(d.aiBy==='gemini'?'Gemini 依下方標準原文整理的重點':'AI 依下方標準原文整理的重點')+'</div>'+   // [DEMO] 標示 Gemini
                     '<div class="answer">'+renderAI(aiText,d.sources,id)+'</div></div>';
   if(d.ai&&d.ai.message&&d.ai.message.thinking) return '<div class="banner info">'+icon('i-info')+'<div>AI 這次沒有產生答案，請直接參考下方原文。</div></div>';
   if(d.aiErr) return '<div class="banner info">'+icon('i-info')+'<div>AI 整理暫時無法使用（'+esc(d.aiErr)+'），請直接參考下方原文。</div></div>';
